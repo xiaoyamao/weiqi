@@ -41,7 +41,7 @@ function packet(data){
  }
 }
 async function connect(){try{await syncClock();socket=new WebSocket('wss://154.40.58.98:8449/stream');socket.binaryType='arraybuffer';socket.onopen=()=>{retry=500;reset();};socket.onmessage=e=>typeof e.data==='string'?reset():packet(e.data);socket.onerror=()=>socket.close();socket.onclose=()=>{reset();timer=setTimeout(connect,retry);retry=Math.min(5000,retry*2);};}catch(_){timer=setTimeout(connect,2000);}}
-setInterval(()=>{displayVideo();if(lastVideo&&now()-lastVideo>950)reset();if(lastAudio&&now()-lastAudio>700&&scheduled.size){reset();}},20);
+setInterval(()=>{displayVideo();if(lastVideo&&now()-window.syncMetrics.videoPTS>950)reset();if(lastAudio&&now()-lastAudio>700&&scheduled.size){reset();}},20);
 window.addEventListener('pagehide',()=>{clearTimeout(timer);if(socket){socket.onclose=null;socket.close();}reset();});
 window.addEventListener('pageshow',e=>{if(e.persisted)connect();});
 connect();

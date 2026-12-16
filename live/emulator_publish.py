@@ -2,7 +2,10 @@
 Install Python 3.10+, then: py -m pip install Pillow websocket-client
 Android 11+ audio (12+ recommended); pinned official scrcpy helper downloads first run.
 No PC desktop, system-output or microphone capture. --no-audio disables sound.
-Run: py emulator_publish.py   (first run asks for private publishing token)
+Run: py emulator_publish.py; missing dependencies ask permission to install.
+Edit FPS = 10 near the top. Only this .py needs downloading; helper/config are generated.
+Shared monotonic AV timeline, 300ms playout target; stale data dropped, no growing backlog.
+ADB video timestamps estimate capture midpoint; hardware/network latency is not guaranteed.
 The selected emulator screen is PUBLIC at https://xiaoyamao.github.io/weiqi/live/
 Ctrl+C stops publishing and clears the relay. Never share your config/token.
 """
