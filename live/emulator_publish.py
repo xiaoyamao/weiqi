@@ -91,7 +91,7 @@ class EmulatorAudio:
         self.stop=threading.Event();self.thread=None;self.proc=None;self.sock=None
         self.forward=None
 
-    def start(self):
+    def start(self, refresh_frame=None):
         import hashlib, threading
         import websocket
         sdk=int(subprocess.run([self.adb,'-s',self.serial,'shell','getprop','ro.build.version.sdk'],
@@ -114,6 +114,8 @@ class EmulatorAudio:
                                     capture_output=True,text=True,check=True,timeout=10).stdout.strip()
         if not self.forward.isdigit():
             raise ValueError('Could not allocate ADB audio tunnel')
+        if refresh_frame:
+            refresh_frame()  # Download/push may outlast the five-second frame lease.
         self.proc=subprocess.Popen(audio_server_command(self.adb,self.serial),stdout=subprocess.DEVNULL,stderr=None)
         self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
 
@@ -209,7 +211,7 @@ def main():
         time.sleep(.25)
         if not args.no_audio:
             audio=EmulatorAudio(adb,serial,headers)
-            audio.start()
+            audio.start(lambda: request('POST',capture(adb,serial)))
         while True:
             started=time.monotonic()
             try:
