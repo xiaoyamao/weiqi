@@ -2,7 +2,7 @@
 const image=document.querySelector('#screen'), empty=document.querySelector('#empty'), status=document.querySelector('#status'), updated=document.querySelector('#updated');
 let socket, url=null, last=0, retry=1000, timer, generation=0;
 function clear(label='未开播'){
-  generation++; image.hidden=true; image.removeAttribute('src');
+  generation++; window.dispatchEvent(new Event('relayoffline')); image.hidden=true; image.removeAttribute('src');
   if(url){URL.revokeObjectURL(url);url=null;}
   empty.hidden=false; status.textContent=label;status.classList.remove('online');last=0;
 }
