@@ -19,7 +19,51 @@ import urllib.request
 import urllib.error
 import uuid
 
-ENDPOINT = 'https://154.40.58.98:8449/frame'
+# ===== 可以直接修改这里（Windows，Python 3.10+） =====
+FPS = 10  # 目标帧率；ADB截图速度不足时自动少发，不补发旧帧。范围0.2–15。
+SERVER = 'https://154.40.58.98:8449'
+MAX_LAG_MS = 850
+ENDPOINT = SERVER+'/frame'
+
+class ClockMap:
+    def __init__(self): self.rtt=float('inf');self.offset=0
+    def observe(self,before,after,server):
+        if after-before<self.rtt:
+            self.rtt=after-before;self.offset=server-(before+after)/2
+    def server(self,local):return local+self.offset
+
+class LatestMedia:
+    def __init__(self):
+        import threading
+        self.lock=threading.Lock();self.items={}
+    def put(self,kind,stamp,data):
+        with self.lock:self.items[kind]=(kind,stamp,data)
+    def take(self,now):
+        with self.lock:
+            self.items={k:v for k,v in self.items.items() if 0<=now-v[1]<=MAX_LAG_MS}
+            if not self.items:return None
+            kind=min(self.items,key=lambda k:self.items[k][1])
+            return self.items.pop(kind)
+
+
+def ensure_dependencies(audio):
+    import importlib.util,sys
+    packages=[name for module,name in [('PIL','Pillow'),('websocket','websocket-client')]
+              if importlib.util.find_spec(module) is None]
+    if packages:
+        print('首次运行需要安装 Python 依赖:',', '.join(packages))
+        if input('允许使用 pip 安装？[y/N] ').strip().lower()!='y':
+            raise ValueError('请先运行: py -m pip install '+' '.join(packages))
+        subprocess.run([sys.executable,'-m','pip','install',*packages],check=True)
+
+
+def sample_clock():
+    clock=ClockMap()
+    for _ in range(5):
+        before=time.monotonic()*1000
+        with urllib.request.urlopen(SERVER+'/clock',timeout=5) as r:stamp=json.load(r)['ms']
+        clock.observe(before,time.monotonic()*1000,stamp)
+    return clock
 
 
 def choose_serial(output, selected):
@@ -80,7 +124,8 @@ def audio_server_command(adb, serial):
             'app_process','/','com.genymobile.scrcpy.Server','4.0',
             'scid=51a0d101','video=false','control=false','audio=true',
             'audio_source=output','audio_codec=raw','tunnel_forward=true',
-            'raw_stream=true','cleanup=true']
+            'send_device_meta=false','send_dummy_byte=false','send_stream_meta=false',
+            'send_frame_meta=true','cleanup=true']
 
 
 class EmulatorAudio:
@@ -121,34 +166,29 @@ class EmulatorAudio:
 
     def run(self):
         import socket, struct
-        import websocket
-        backoff=1
-        while not self.stop.is_set():
-            ws=None
-            try:
-                if self.proc.poll() is not None:
-                    print('Android audio helper stopped. Unlock Android 11 screen, then restart publisher; screen remains available.')
-                    return
-                self.sock=socket.create_connection(('127.0.0.1',int(self.forward)),timeout=3)
-                self.sock.settimeout(3)
-                ws=websocket.create_connection('wss://154.40.58.98:8449/audio',header=self.headers,timeout=5,suppress_origin=True)
-                print('Emulator audio connected (48 kHz stereo; no PC/microphone capture).')
-                backoff=1
-                while not self.stop.is_set():
-                    started=time.time()*1000
-                    pcm=read_exact(self.sock,19200)  # 100ms, 48kHz stereo signed16 little endian
-                    if time.time()*1000-started>700:
-                        continue
-                    ws.send_binary(struct.pack('>d',started)+pcm)
-            except Exception:
-                if not self.stop.is_set():
-                    print('Emulator audio unavailable; retrying in',backoff,'s.')
-                    self.stop.wait(backoff);backoff=min(15,backoff*2)
-            finally:
-                if ws:
-                    ws.close()
-                if self.sock:
-                    self.sock.close();self.sock=None
+        try:
+            before=time.monotonic()*1000
+            uptime=float(subprocess.run([self.adb,'-s',self.serial,'shell','cat','/proc/uptime'],
+                         capture_output=True,text=True,check=True,timeout=5).stdout.split()[0])*1000
+            device_offset=(before+time.monotonic()*1000)/2-uptime
+            self.sock=socket.create_connection(('127.0.0.1',int(self.forward)),timeout=5)
+            self.sock.settimeout(3)
+            pending=bytearray(); first=None
+            while not self.stop.is_set():
+                pts,size=struct.unpack('>QI',read_exact(self.sock,12))
+                if size>65536:raise ValueError('Invalid scrcpy audio packet')
+                data=read_exact(self.sock,size)
+                if pts>>62:continue
+                stamp=pts/1000+device_offset
+                if first is None:first=stamp
+                pending.extend(data)
+                while len(pending)>=19200:
+                    self.media.put(2,first,bytes(pending[:19200]));del pending[:19200];first+=100
+                    if not pending:first=None
+        except Exception:
+            if not self.stop.is_set():print('模拟器音频中断，请重启脚本；画面继续。Android11需先解锁。')
+        finally:
+            if self.sock:self.sock.close();self.sock=None
 
     def close(self):
         self.stop.set()
@@ -170,15 +210,12 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--adb'); parser.add_argument('--serial')
     parser.add_argument('--no-audio',action='store_true',help='Screen only; otherwise selected Android output is public')
-    parser.add_argument('--fps',type=float,default=2,help='0.2 to 5, default 2')
+    parser.add_argument('--fps',type=float,default=FPS,help='目标0.2–15，默认使用文件顶部FPS')
     parser.add_argument('--config',type=Path,default=Path(__file__).with_name('publisher.private.json'))
     args=parser.parse_args()
-    if not .2<=args.fps<=5:
-        parser.error('--fps must be 0.2 to 5')
-    try:
-        import PIL
-    except ImportError:
-        raise ValueError('Pillow missing. Run: py -m pip install Pillow')
+    if not .2<=args.fps<=15:
+        parser.error('--fps must be 0.2 to 15')
+    ensure_dependencies(not args.no_audio)
     adb=find_adb(args.adb)
     output=subprocess.run([adb,'devices'],capture_output=True,text=True,check=True,timeout=10).stdout
     serial=choose_serial(output,args.serial)
@@ -191,48 +228,53 @@ def main():
         with os.fdopen(fd,'w',encoding='utf-8') as f:
             json.dump({'token':token},f)
         print('Saved private config. On Windows restrict this file to your account; do not upload/share it.')
-    owner=uuid.uuid4().hex
-    headers={'Authorization':'Bearer '+token,'X-Publisher-ID':owner,'Content-Type':'image/jpeg'}
-    def request(method,data=None):
-        req=urllib.request.Request(ENDPOINT,data=data,headers=headers,method=method)
-        with urllib.request.urlopen(req,timeout=12) as response:
-            response.read(1024)
-    print('PUBLIC selected emulator screen + Android output:',serial,'|',args.fps,'fps | Ctrl+C to stop')
-    print('Viewer: https://xiaoyamao.github.io/weiqi/live/')
-    audio=None
-    if not args.no_audio:
-        try:
-            import websocket
-        except ImportError:
-            raise ValueError('Audio dependency missing. Run: py -m pip install Pillow websocket-client')
-    backoff=1
-    try:
-        request('POST',capture(adb,serial))
-        time.sleep(.25)
-        if not args.no_audio:
-            audio=EmulatorAudio(adb,serial,headers)
-            audio.start(lambda: request('POST',capture(adb,serial)))
-        while True:
-            started=time.monotonic()
+    import threading,struct,websocket
+    headers={'Authorization':'Bearer '+token,'X-Publisher-ID':uuid.uuid4().hex}
+    media=LatestMedia();stop=threading.Event();audio=None
+    def video_loop():
+        count=0;start=time.monotonic()
+        while not stop.is_set():
+            before=time.monotonic()*1000
             try:
-                request('POST',capture(adb,serial))
-                backoff=1
-                time.sleep(max(0,1/args.fps-(time.monotonic()-started)))
-            except urllib.error.HTTPError as exc:
-                if exc.code in (401,403,409):
-                    raise ValueError('Publisher rejected (HTTP '+str(exc.code)+'). Check token or stop the other publisher.') from None
-                print('Relay HTTP',exc.code,'retry in',backoff,'s')
-                time.sleep(backoff); backoff=min(15,backoff*2)
-            except (OSError,subprocess.SubprocessError,ValueError):
-                print('Capture/network unavailable; retry in',backoff,'s (check emulator and connection).')
-                time.sleep(backoff); backoff=min(15,backoff*2)
+                jpeg=capture(adb,serial)
+                after=time.monotonic()*1000
+                # ADB screencap has no PTS: capture midpoint is an estimate, not exact exposure time.
+                if after-before<700:media.put(1,(before+after)/2,jpeg)
+                count+=1
+                if count%50==0:print('实际截图平均帧率:',round(count/(time.monotonic()-start),1))
+            except Exception:stop.wait(1)
+            stop.wait(max(0,1/args.fps-(time.monotonic()*1000-before)/1000))
+    thread=threading.Thread(target=video_loop,daemon=True)
+    try:
+        if not args.no_audio:
+            audio=EmulatorAudio(adb,serial,headers);audio.media=media;audio.start()
+        thread.start()
+        print('公开转播选定模拟器:',serial,'目标FPS:',args.fps,'；Ctrl+C停止。')
+        print('低延迟优先，过期丢弃；ADB画面时间为估计，不承诺实机严格同步/网络一秒上限。')
+        sequence=0;backoff=1
+        while True:
+            ws=None
+            try:
+                clock=sample_clock()
+                ws=websocket.create_connection(SERVER.replace('https:','wss:')+'/publish',header=headers,
+                                                timeout=.6,suppress_origin=True)
+                backoff=1;connected=time.monotonic()
+                while True:
+                    if time.monotonic()-connected>60:break # resample clock; bounded periodic reset
+                    item=media.take(time.monotonic()*1000)
+                    if item is None:time.sleep(.005);continue
+                    kind,stamp,data=item;sequence+=1
+                    ws.send_binary(struct.pack('>BdI',kind,clock.server(stamp),sequence)+data)
+            except KeyboardInterrupt:raise
+            except Exception:
+                print('网络重连；丢弃过期数据，等待',backoff,'秒')
+                stop.wait(backoff);backoff=min(5,backoff*2)
+            finally:
+                if ws:ws.close()
     finally:
-        if audio:
-            audio.close()
-        try:
-            request('DELETE')
-        except Exception:
-            pass  # Server independently expires frames in five seconds.
+        stop.set()
+        if audio:audio.close()
+        if thread.is_alive():thread.join(timeout=11)
 
 if __name__=='__main__':
     try:
