@@ -13,7 +13,7 @@ Ctrl+C stops publishing and clears the relay. Never share your config/token.
 import sys as _sys
 import time as _boot_time
 if __name__ == '__main__':
-    print('['+_boot_time.strftime('%H:%M:%S')+'] 启动诊断 v3 | Python '+_sys.version.split()[0], flush=True)
+    print('['+_boot_time.strftime('%H:%M:%S')+'] 启动诊断 v4 | Python '+_sys.version.split()[0], flush=True)
     print('正在加载标准库；若停在这里，请在 Windows 终端运行 py emulator_publish.py', flush=True)
 import argparse
 import getpass
@@ -57,11 +57,18 @@ def prompt_token():
     return token
 
 def error_detail(exc):
-    # Never stringify network exceptions: they may contain request headers.
+    import traceback
+    frames=traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
+    where=(' @ '+Path(frames[-1].filename).name+':'+str(frames[-1].lineno)) if frames else ''
+    detail=str(exc)
+    for secret in SECRETS:
+        if secret:detail=detail.replace(secret,'[已隐藏]')
+    # log() additionally redacts bearer/URLs; avoid dumping headers from HTTP errors.
+    if hasattr(exc,'resp_headers') or hasattr(exc,'headers'):detail='HTTP/握手错误 '+str(getattr(exc,'status_code',getattr(exc,'code','')))
     if isinstance(exc,subprocess.TimeoutExpired):return '子进程超时 '+str(exc.timeout)+'秒'
     if isinstance(exc,subprocess.CalledProcessError):
         return '子进程退出码 '+str(exc.returncode)+'；stderr='+str(exc.stderr or '')[:160]
-    return type(exc).__name__+'；检查网络/代理/防火墙、模拟器状态（TLS校验保持开启）'
+    return type(exc).__name__+': '+detail[:220]+where
 
 class ClockMap:
     def __init__(self): self.rtt=float('inf');self.offset=0
@@ -98,19 +105,44 @@ def ensure_dependencies(audio):
         log('依赖安装','pip 正在安装，最多等待180秒')
         subprocess.run([sys.executable,'-m','pip','install',*packages],check=True,timeout=180)
     log('依赖','检查完成')
+    validate_websocket()
 
 
 def sample_clock():
     clock=ClockMap()
-    for _ in range(5):
-        log('服务器时钟',str(_+1)+'/5：HTTPS请求，超时5秒')
+    for _ in range(2):
+        log('服务器时钟',str(_+1)+'/2：HTTPS请求，超时5秒')
         before=time.monotonic()*1000
         with urllib.request.urlopen(SERVER+'/clock',timeout=5) as r:stamp=json.load(r)['ms']
         elapsed=time.monotonic()*1000-before
         log('服务器时钟','返回成功 RTT='+str(round(elapsed))+'ms')
         clock.observe(before,before+elapsed,stamp)
+    if clock.rtt>800:log('高延迟警告','RTT='+str(round(clock.rtt))+'ms；网络本身可能无法满足1秒实时目标，仍保留过期丢弃策略')
     return clock
 
+
+def validate_websocket(module=None):
+    import importlib.metadata
+    if module is None:import websocket as module
+    location=getattr(module,'__file__','未知路径')
+    try:version=importlib.metadata.version('websocket-client')
+    except importlib.metadata.PackageNotFoundError:version='未安装'
+    log('WebSocket依赖','来源='+location+'；websocket-client版本='+version)
+    if not callable(getattr(module,'create_connection',None)) or not hasattr(module,'ABNF'):
+        raise ValueError('websocket-client API缺失。可能被同名 websocket.py/目录或另一个 websocket 包遮蔽。检查上述来源；重命名自己的同名文件，再执行 py -m pip install --upgrade --force-reinstall websocket-client；不自动卸载其他包。')
+    return module
+
+def open_publisher(headers):
+    websocket=validate_websocket()
+    ws=websocket.create_connection(SERVER.replace('https:','wss:')+'/publish',header=headers,
+                                  timeout=15,suppress_origin=True)
+    ws.settimeout(.85)  # established-send budget != TCP/TLS/WSS handshake budget
+    return ws
+
+def capture_timestamp(before,after):
+    # Slow ADB captures can still have midpoint age within the850ms budget.
+    stamp=(before+after)/2
+    return stamp if after-stamp<=MAX_LAG_MS else None
 
 def choose_serial(output, selected):
     devices = [line.split()[0] for line in output.splitlines()
@@ -156,6 +188,9 @@ def find_adb(explicit):
     raise ValueError('adb.exe not found. Android Studio > SDK Manager > SDK Tools > Android SDK Platform-Tools; or pass --adb "C:\\path\\adb.exe".')
 
 
+def check_audio_ready(sock):
+    if read_exact(sock,1)!=b'\0':raise ValueError('scrcpy音频ready字节不正确')
+
 def read_exact(sock, count):
     result=bytearray()
     while len(result)<count:
@@ -172,7 +207,7 @@ def audio_server_command(adb, serial):
             'app_process','/','com.genymobile.scrcpy.Server','4.0',
             'scid=51a0d101','video=false','control=false','audio=true',
             'audio_source=output','audio_codec=raw','tunnel_forward=true',
-            'send_device_meta=false','send_dummy_byte=false','send_stream_meta=false',
+            'send_device_meta=false','send_dummy_byte=true','send_stream_meta=false',
             'send_frame_meta=true','cleanup=true']
 
 
@@ -182,6 +217,8 @@ class EmulatorAudio:
         import threading
         self.adb,self.serial,self.headers=adb,serial,headers
         self.stop=threading.Event();self.thread=None;self.proc=None;self.sock=None
+        from collections import deque
+        self.stderr_tail=deque(maxlen=20)
         self.forward=None;self.chunks=0;self.last_success=0.;self.error=None
 
     def start(self, refresh_frame=None):
@@ -226,7 +263,8 @@ class EmulatorAudio:
         self.proc=subprocess.Popen(audio_server_command(self.adb,self.serial),stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
         def drain_errors():
             for line in iter(self.proc.stderr.readline,b''):
-                log('Android助手',line.decode('utf-8','replace').strip())
+                text=line.decode('utf-8','replace').strip();self.stderr_tail.append(text)
+                log('Android助手',text)
         threading.Thread(target=drain_errors,daemon=True).start()
         self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
 
@@ -239,8 +277,17 @@ class EmulatorAudio:
                          capture_output=True,text=True,check=True,timeout=5).stdout.split()[0])*1000
             device_offset=(before+time.monotonic()*1000)/2-uptime
             log('音频连接','等待本机ADB音频socket，最多5秒')
-            self.sock=socket.create_connection(('127.0.0.1',int(self.forward)),timeout=5)
-            self.sock.settimeout(3);log('音频连接','socket已连，等待PCM包，每次读取超时3秒')
+            deadline=time.monotonic()+8
+            while True:
+                try:
+                    self.sock=socket.create_connection(('127.0.0.1',int(self.forward)),timeout=2)
+                    self.sock.settimeout(2);check_audio_ready(self.sock);break
+                except OSError as exc:
+                    if self.sock:self.sock.close();self.sock=None
+                    if time.monotonic()>=deadline or (self.proc and self.proc.poll() is not None):raise
+                    log('音频等待','ADB转发存在但Android助手尚未ready；200ms后重试',debug=True)
+                    self.stop.wait(.2)
+            self.sock.settimeout(3);log('音频连接','Android ready字节确认成功，等待PTS+PCM包，每次读取超时3秒')
             pending=bytearray(); first=None
             while not self.stop.is_set():
                 pts,size=struct.unpack('>QI',read_exact(self.sock,12))
@@ -257,7 +304,11 @@ class EmulatorAudio:
                     if not pending:first=None
         except Exception as exc:
             self.error=error_detail(exc)
-            if not self.stop.is_set():log('音频故障',self.error+'；音频线程已结束，画面继续；请检查助手错误后重启，Android11先解锁。')
+            if not self.stop.is_set():
+                log('音频故障',self.error+'；音频线程已结束，画面继续。API37兼容性需依据下列助手日志判断，不伪称已修复。')
+                self.stop.wait(.3)
+                for line in self.stderr_tail:log('助手最近错误',line)
+                if not self.stderr_tail:log('助手最近错误','暂无stderr；可能尚未启动或ADB隧道提前关闭。可 --no-audio 先验证画面。')
         finally:
             if self.sock:self.sock.close();self.sock=None
 
@@ -338,7 +389,9 @@ def main():
                 jpeg=capture(adb,serial)
                 after=time.monotonic()*1000
                 # ADB screencap has no PTS: capture midpoint is an estimate, not exact exposure time.
-                if after-before<700:media.put(1,(before+after)/2,jpeg)
+                stamp=capture_timestamp(before,after)
+                if stamp is not None:media.put(1,stamp,jpeg)
+                elif count%10==0:log('慢截图丢弃','截图耗时'+str(round(after-before))+'ms，采集中点已超850ms；建议降低模拟器分辨率')
                 count+=1;stats['frames']+=1;stats['capture_error']=None
                 if count==1:log('截图首帧','JPEG已就绪；耗时'+str(round(after-before))+'ms')
             except Exception as exc:
@@ -354,14 +407,16 @@ def main():
         thread.start()
         print('公开转播选定模拟器:',serial,'目标FPS:',args.fps,'；Ctrl+C停止。')
         print('低延迟优先，过期丢弃；ADB画面时间为估计，不承诺实机严格同步/网络一秒上限。')
-        sequence=0;backoff=1
+        sequence=0;backoff=1;clock=None;clock_sampled=0.
         while True:
             ws=None
             try:
-                clock=sample_clock();stats['rtt']=clock.rtt
-                log('发布连接','建立可信WSS，超时0.6秒；低延迟连接失败会重试')
-                ws=websocket.create_connection(SERVER.replace('https:','wss:')+'/publish',header=headers,
-                                                timeout=.6,suppress_origin=True)
+                if clock is None or time.monotonic()-clock_sampled>60:
+                    clock=sample_clock();clock_sampled=time.monotonic()
+                else:log('服务器时钟','重用60秒内单调时钟映射，不重复阻塞采样')
+                stats['rtt']=clock.rtt
+                log('发布连接','TCP/TLS/WSS握手最多15秒；连接后发送期限0.85秒，与过期队列预算独立')
+                ws=open_publisher(headers)
                 backoff=1;connected=time.monotonic();log('发布连接','已连接；等待最新音画包')
                 while True:
                     if time.monotonic()-connected>60:break # resample clock; bounded periodic reset
