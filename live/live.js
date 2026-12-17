@@ -64,12 +64,12 @@ function now(){return performance.now()+clockOffset;}
 function formatLatency(ms){return ms<1000?Math.min(999,Math.max(0,Math.round(ms)))+'ms':(ms/1000).toFixed(1)+'s';}
 function expireVideo(){
  image.hidden=true;image.removeAttribute('src');if(url)URL.revokeObjectURL(url);url=null;lastVideo=0;lastDisplayed=0;
- empty.hidden=false;status.textContent='10秒无新画面';
- document.querySelector('#empty h2').textContent=hasMedia?'已超过10秒没有新画面':'等待发布端';
+ empty.hidden=false;status.textContent='30秒无新画面';
+ document.querySelector('#empty h2').textContent=hasMedia?'已超过30秒没有新画面':'等待发布端';
  updated.textContent='—';
 }
 function checkVideoTimeout(){
- if(lastDisplayed&&performance.now()-lastDisplayed>=10000)expireVideo();
+ if(lastDisplayed&&performance.now()-lastDisplayed>=30000)expireVideo();
  else if(lastDisplayed&&performance.now()-lastDisplayed>1000){
   status.textContent='直播中';
  }
