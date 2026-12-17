@@ -31,6 +31,33 @@ audioButton.onclick=async()=>{
  try{await music.play();if(request===musicRequest&&musicPlaying)musicState('背景音乐循环播放');}
  catch(error){if(request===musicRequest){music.pause();musicPlaying=false;musicState('背景音乐播放失败 · '+error.name+' · 请点击重试或使用播放器');}}
 };
+// Read existing connection metadata only; never open a socket for counting.
+const viewerCount=document.querySelector('#viewers');
+let viewerTimer,viewerRequest=null,viewerPollActive=true;
+async function pollViewers(){
+ if(document.hidden||!viewerPollActive||viewerRequest)return;
+ clearTimeout(viewerTimer);
+ const controller=new AbortController();viewerRequest=controller;
+ const timeout=setTimeout(()=>controller.abort(),5000);
+ try{
+  const response=await fetch('https://154.40.58.98:8449/health',{cache:'no-store',credentials:'omit',signal:controller.signal});
+  if(!response.ok)throw new Error('health unavailable');
+  const data=await response.json();
+  if(!controller.signal.aborted&&Number.isSafeInteger(data.viewers)&&data.viewers>=0){
+   const text='当前在线：'+data.viewers;
+   if(viewerCount.textContent!==text){viewerCount.textContent=text;viewerCount.setAttribute('aria-label',text+'；按观看连接数统计，非去重人数');}
+  }
+ }catch(_){/* Retain the last known count, including unknown before first success. */}
+ finally{
+  clearTimeout(timeout);viewerRequest=null;
+  if(viewerPollActive&&!document.hidden)viewerTimer=setTimeout(pollViewers,15000);
+ }
+}
+function pauseViewerCount(){clearTimeout(viewerTimer);if(viewerRequest)viewerRequest.abort();}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseViewerCount();else pollViewers();});
+window.addEventListener('pagehide',()=>{viewerPollActive=false;pauseViewerCount();});
+window.addEventListener('pageshow',e=>{if(e.persisted){viewerPollActive=true;pollViewers();}});
+pollViewers();
 const timeline=new Timeline();
 window.syncMetrics={videoPTS:0,audioPTS:0,videoAge:0,audioAge:0,resets:0,packets:0};
 function now(){return performance.now()+clockOffset;}
