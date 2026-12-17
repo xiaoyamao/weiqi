@@ -1,36 +1,6 @@
 'use strict';
 const image=document.querySelector('#screen'),empty=document.querySelector('#empty'),status=document.querySelector('#status'),updated=document.querySelector('#updated'),audioButton=document.querySelector('#sound'),audioStatus=document.querySelector('#audio-status');
 let socket,url=null,pendingVideo=[],clockOffset=0,retry=500,timer,lastVideo=0,lastDisplayed=0,epoch=0,hasMedia=false;
-const music=document.querySelector('#background-music');
-let musicRequest=0,musicPlaying=false,musicMessage='背景音乐已关闭 · 点击开启';
-const diagnostics=document.querySelector('#music-diagnostics');
-function musicState(message){
- if(message)musicMessage=message;
- const active=!music.paused&&!music.ended;
- audioButton.textContent=active?'关闭声音':'开启声音';
- audioButton.setAttribute('aria-label',active?'关闭声音':'开启声音');
- audioButton.setAttribute('aria-pressed',String(active));
- audioStatus.textContent=musicMessage;
- diagnostics.textContent='背景音乐 · '+(musicPlaying&&!music.paused?'正在输出媒体':'未确认播放')+' · '+music.currentTime.toFixed(1)+'秒 · '+(music.muted?'已静音':'音量'+Math.round(music.volume*100)+'%')+' · ready '+music.readyState+'/network '+music.networkState;
-}
-music.volume=1;music.muted=false;
-music.addEventListener('loadstart',()=>{musicPlaying=false;musicState('正在加载背景音乐…');});
-music.addEventListener('waiting',()=>{musicPlaying=false;musicState('背景音乐缓冲中…');});
-music.addEventListener('stalled',()=>musicState('音乐网络加载停滞，可单独打开音频重试'));
-music.addEventListener('playing',()=>{musicPlaying=true;musicState('背景音乐循环播放');});
-music.addEventListener('pause',()=>{musicPlaying=false;musicState('背景音乐已关闭 · 再次开启从头播放');if(music.currentTime)music.currentTime=0;});
-music.addEventListener('volumechange',()=>musicState());
-music.addEventListener('timeupdate',()=>musicState());
-music.addEventListener('error',()=>{musicPlaying=false;musicState('背景音乐加载失败 · 错误码 '+(music.error?.code||0)+' · 请单独打开音频重试');});
-audioButton.onclick=async()=>{
- const request=++musicRequest;
- if(!music.paused){music.pause();music.currentTime=0;musicState();return;}
- music.muted=false;music.volume=1;
- if(music.error)music.load();
- musicState('正在请求播放背景音乐…');
- try{await music.play();if(request===musicRequest&&musicPlaying)musicState('背景音乐循环播放');}
- catch(error){if(request===musicRequest){music.pause();musicPlaying=false;musicState('背景音乐播放失败 · '+error.name+' · 请点击重试或使用播放器');}}
-};
 // Read existing connection metadata only; never open a socket for counting.
 const viewerCount=document.querySelector('#viewers');
 let viewerTimer,viewerRequest=null,viewerPollActive=true;
@@ -115,6 +85,6 @@ function packet(data){
 async function connect(){try{socket=new WebSocket('wss://154.40.58.98:8449/stream');socket.binaryType='arraybuffer';socket.onopen=()=>{retry=500;reset();};socket.onmessage=e=>typeof e.data==='string'?reset():packet(e.data);socket.onerror=()=>socket.close();socket.onclose=()=>{reset('disconnected');timer=setTimeout(connect,retry);retry=Math.min(5000,retry*2);};}catch(_){timer=setTimeout(connect,2000);}}
 setInterval(checkVideoTimeout,100);
 syncClock();
-window.addEventListener('pagehide',()=>{clearTimeout(timer);if(socket){socket.onclose=null;socket.close();}reset('pagehide',false);musicRequest++;music.pause();music.currentTime=0;audioButton.disabled=false;musicState();});
+window.addEventListener('pagehide',()=>{clearTimeout(timer);if(socket){socket.onclose=null;socket.close();}reset('pagehide',false);});
 window.addEventListener('pageshow',e=>{if(e.persisted)connect();});
 connect();
