@@ -5,3 +5,6 @@
 
 /* Reserve the full native control height, including time/volume widgets. */
 .aplayer .aplayer-body{min-height:66px}.aplayer .aplayer-info{height:66px!important;box-sizing:border-box!important}.music-intro{margin-bottom:30px}.music-shell{padding-top:40px}.diagnostics a{color:var(--music-mint)}
+
+.aplayer .aplayer-info .aplayer-music{height:26px!important;line-height:26px!important;margin-bottom:3px!important}.aplayer .aplayer-controller,.aplayer .aplayer-time{line-height:17px!important}.aplayer .aplayer-time span{line-height:17px!important}
+@media(max-width:760px){.music-page:not(.music-embed) .now-card{grid-template-columns:1fr}.music-page:not(.music-embed) .now-art{display:none}}
