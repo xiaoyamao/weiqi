@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<base href="/weiqi/live/">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss://154.40.58.98:8449 https://154.40.58.98:8449; img-src 'self' blob:; media-src 'self' https://154.40.58.98:8449; object-src 'none'; base-uri 'self'">
+<title>听歌 · 围棋</title>
+<link rel="stylesheet" href="vendor/APlayer.min.css?v=1.10.1"><link rel="stylesheet" href="music-player.css?v=1"><link rel="stylesheet" href="/weiqi/music/music.css?v=1">
+</head>
+<body class="music-page">
+<header class="music-header"><a href="../">← 围棋</a><div><strong>听歌</strong><span>音乐库</span></div><span id="status" role="status">播放器加载中…</span></header>
+<main class="music-shell">
+<section class="music-intro"><p class="kicker">LISTENING ROOM</p><h1>选一首，慢慢听。</h1><p>从现有曲库选择电台，使用同一套播放核心与队列。刷新不会自动播放。</p></section>
+<section class="music-layout" aria-label="音乐播放器">
+<aside class="station-rail"><div class="section-label">电台</div><div id="stations" aria-label="分组与电台选择"></div><p class="hint">可跨组选多个电台，立即合并去重。</p></aside>
+<section class="player-column">
+<div class="now-card"><div class="now-art" aria-hidden="true">♪</div><div class="now-copy"><p class="section-label">当前播放</p><p id="current-track" class="current-track">播放列表为空</p><div id="aplayer" aria-label="APlayer 音频播放器"></div><div class="music-tools"><button id="sound" type="button" aria-pressed="false">开启声音</button><button id="next-track" type="button">下一首</button><label>模式 <select id="mode"><option value="sequential">顺序 · 播完停止</option><option value="random">随机 · 每轮不重复</option><option value="loop">列表循环</option><option value="single">单曲循环</option></select></label><button id="rebuild" type="button">重建队列</button></div></div></div>
+<p id="audio-status" role="status" class="hint">播放器加载中…</p><div class="queue-card"><div class="queue-heading"><div><p class="section-label">接下来播放</p><h2>队列</h2></div><span id="queue-empty" class="queue-state hint">待播队列为空</span></div><ol id="queue" aria-label="待播队列"></ol><p class="hint">拖动或使用 ↑ ↓ 排序；移除只影响待播队列。</p></div>
+<details class="diagnostics"><summary>曲名来源与待核实项目</summary><p>481 首 TFR 曲目：12 首已核实、90 首发行平台信息、111 首参考信息、142 首二级来源、83 首仅内嵌标签、42 首待查、1 首存在冲突。参考译名不等于官方中文名。</p><p><a href="music-name-audit.json" download>下载逐曲来源记录（JSON）</a></p></details><details class="diagnostics"><summary>音乐诊断与说明</summary><p id="music-diagnostics">等待播放状态…</p></details>
+</section></section></main>
+<script src="vendor/APlayer.min.js?v=1.10.1"></script><script src="music-player.js?v=tfr-20261217"></script>
+<script src="/weiqi/music/shell.js?v=2"></script>
+</body></html>
