@@ -1,10 +1,10 @@
-"""Windows Android Studio emulator screen + Android output publisher.
+"""Windows Android Studio emulator screen publisher (independent website BGM).
 Install Python 3.10+, then: py -m pip install Pillow websocket-client
-Android 11+ audio (12+ recommended); pinned official scrcpy helper downloads first run.
-No PC desktop, system-output or microphone capture. --no-audio disables sound.
+Video only by default; no Android audio helper is started.
+No PC desktop, system-output or microphone capture. --no-audio remains compatible.
 Run: py emulator_publish.py; missing dependencies ask permission to install.
 Edit FPS = 10 near the top. Only this .py needs downloading; helper/config are generated.
-Shared monotonic AV timeline, 300ms playout target; stale data dropped, no growing backlog.
+Arrival-order video with bounded backpressure; no AV-sync age expiry.
 ADB video timestamps estimate capture midpoint; hardware/network latency is not guaranteed.
 The selected emulator screen is PUBLIC at https://xiaoyamao.github.io/weiqi/live/
 Ctrl+C stops publishing and clears the relay. Never share your config/token.
@@ -13,7 +13,7 @@ Ctrl+C stops publishing and clears the relay. Never share your config/token.
 import sys as _sys
 import time as _boot_time
 if __name__ == '__main__':
-    print('['+_boot_time.strftime('%H:%M:%S')+'] 启动诊断 v4 | Python '+_sys.version.split()[0], flush=True)
+    print('['+_boot_time.strftime('%H:%M:%S')+'] 启动诊断 v5 | Python '+_sys.version.split()[0], flush=True)
     print('正在加载标准库；若停在这里，请在 Windows 终端运行 py emulator_publish.py', flush=True)
 import argparse
 import getpass
@@ -31,7 +31,6 @@ import uuid
 # ===== 可以直接修改这里（Windows，Python 3.10+） =====
 FPS = 10  # 目标帧率；ADB截图速度不足时自动少发，不补发旧帧。范围0.2–15。
 SERVER = 'https://154.40.58.98:8449'
-MAX_LAG_MS = 850
 ENDPOINT = SERVER+'/frame'
 
 LOG_LEVEL = 'INFO'  # 改为 DEBUG 或传 --verbose 显示详细诊断
@@ -78,20 +77,16 @@ class ClockMap:
     def server(self,local):return local+self.offset
 
 class LatestMedia:
+    """Two pending captures; block producer rather than age-drop or overwrite video."""
     def __init__(self):
-        import threading
-        self.lock=threading.Lock();self.items={};self.dropped=0;self.replaced=0
+        import queue
+        self.items=queue.Queue(maxsize=2);self.dropped=0;self.replaced=0
     def put(self,kind,stamp,data):
-        with self.lock:
-            if kind in self.items:self.replaced+=1
-            self.items[kind]=(kind,stamp,data)
-    def take(self,now):
-        with self.lock:
-            kept={k:v for k,v in self.items.items() if 0<=now-v[1]<=MAX_LAG_MS}
-            self.dropped+=len(self.items)-len(kept);self.items=kept
-            if not self.items:return None
-            kind=min(self.items,key=lambda k:self.items[k][1])
-            return self.items.pop(kind)
+        if kind==1:self.items.put((kind,stamp,data))
+    def take(self,now=None):
+        import queue
+        try:return self.items.get_nowait()
+        except queue.Empty:return None
 
 
 def ensure_dependencies(audio):
@@ -117,7 +112,7 @@ def sample_clock():
         elapsed=time.monotonic()*1000-before
         log('服务器时钟','返回成功 RTT='+str(round(elapsed))+'ms')
         clock.observe(before,before+elapsed,stamp)
-    if clock.rtt>800:log('高延迟警告','RTT='+str(round(clock.rtt))+'ms；网络本身可能无法满足1秒实时目标，仍保留过期丢弃策略')
+    if clock.rtt>800:log('高延迟警告','RTT='+str(round(clock.rtt))+'ms；网络本身可能无法满足1秒实时目标，画面不按时钟或帧龄丢弃，网络延迟可能累积')
     return clock
 
 
@@ -136,13 +131,12 @@ def open_publisher(headers):
     websocket=validate_websocket()
     ws=websocket.create_connection(SERVER.replace('https:','wss:')+'/publish',header=headers,
                                   timeout=15,suppress_origin=True)
-    ws.settimeout(.85)  # established-send budget != TCP/TLS/WSS handshake budget
+    ws.settimeout(5)  # established-send budget != TCP/TLS/WSS handshake budget
     return ws
 
 def capture_timestamp(before,after):
-    # Slow ADB captures can still have midpoint age within the850ms budget.
-    stamp=(before+after)/2
-    return stamp if after-stamp<=MAX_LAG_MS else None
+    # Diagnostic estimate only; slow captures are still sent.
+    return (before+after)/2
 
 def choose_serial(output, selected):
     devices = [line.split()[0] for line in output.splitlines()
@@ -332,10 +326,11 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--adb'); parser.add_argument('--serial')
     parser.add_argument('--verbose',action='store_true',help='详细阶段诊断（不记录密钥）')
-    parser.add_argument('--no-audio',action='store_true',help='Screen only; otherwise selected Android output is public')
+    parser.add_argument('--no-audio',action='store_true',help='Compatibility flag: video only; website BGM is independent')
     parser.add_argument('--fps',type=float,default=FPS,help='目标0.2–15，默认使用文件顶部FPS')
     parser.add_argument('--config',type=Path,default=Path(__file__).with_name('publisher.private.json'))
     args=parser.parse_args()
+    args.no_audio=True  # Server-hosted BGM only; old --no-audio option stays compatible.
     global LOG_LEVEL
     if args.verbose:LOG_LEVEL='DEBUG'
     log('运行环境','Python '+_sys.version.split()[0]+' | '+_sys.platform+' | exe='+_sys.executable)
@@ -390,8 +385,7 @@ def main():
                 after=time.monotonic()*1000
                 # ADB screencap has no PTS: capture midpoint is an estimate, not exact exposure time.
                 stamp=capture_timestamp(before,after)
-                if stamp is not None:media.put(1,stamp,jpeg)
-                elif count%10==0:log('慢截图丢弃','截图耗时'+str(round(after-before))+'ms，采集中点已超850ms；建议降低模拟器分辨率')
+                media.put(1,stamp,jpeg)
                 count+=1;stats['frames']+=1;stats['capture_error']=None
                 if count==1:log('截图首帧','JPEG已就绪；耗时'+str(round(after-before))+'ms')
             except Exception as exc:
@@ -403,34 +397,37 @@ def main():
     try:
         if not args.no_audio:
             audio=EmulatorAudio(adb,serial,headers);audio.media=media;audio.start()
-        log('截图线程','开始ADB截图；单次超时10秒，慢帧会丢弃')
+        log('截图线程','开始ADB截图；单次超时10秒，队列满则暂停采集，不按帧龄丢弃')
         thread.start()
         print('公开转播选定模拟器:',serial,'目标FPS:',args.fps,'；Ctrl+C停止。')
-        print('低延迟优先，过期丢弃；ADB画面时间为估计，不承诺实机严格同步/网络一秒上限。')
-        sequence=0;backoff=1;clock=None;clock_sampled=0.
+        print('画面按接收顺序更新，无音画同步等待；网络慢时可能延后，队列有界。')
+        sequence=0;backoff=1;clock=ClockMap();pending=None
+        def calibrate():
+            nonlocal clock
+            try:clock=sample_clock()
+            except Exception:log('时钟诊断','校准不可用；画面发送不受影响')
+        threading.Thread(target=calibrate,daemon=True).start()
         while True:
             ws=None
             try:
-                if clock is None or time.monotonic()-clock_sampled>60:
-                    clock=sample_clock();clock_sampled=time.monotonic()
-                else:log('服务器时钟','重用60秒内单调时钟映射，不重复阻塞采样')
-                stats['rtt']=clock.rtt
-                log('发布连接','TCP/TLS/WSS握手最多15秒；连接后发送期限0.85秒，与过期队列预算独立')
+                # No clock handshake or periodic reconnect is required for arrival-order video.
+                log('发布连接','TCP/TLS/WSS握手最多15秒；连接后发送期限5秒')
                 ws=open_publisher(headers)
                 backoff=1;connected=time.monotonic();log('发布连接','已连接；等待最新音画包')
                 while True:
-                    if time.monotonic()-connected>60:break # resample clock; bounded periodic reset
-                    item=media.take(time.monotonic()*1000)
+                    item=pending if pending is not None else media.take()
                     if item is None:time.sleep(.005);continue
+                    pending=item
                     kind,stamp,data=item;sequence+=1
                     stats['queue_ms']=time.monotonic()*1000-stamp
                     ws.send_binary(struct.pack('>BdI',kind,clock.server(stamp),sequence)+data)
+                    pending=None
                     stats['sent']+=1;stats['last']=time.monotonic()
                     if kind==2:stats['audio_sent']+=1
             except KeyboardInterrupt:raise
             except Exception as exc:
                 stats['reconnects']+=1
-                log('网络重连',error_detail(exc)+'；丢弃过期数据，等待'+str(backoff)+'秒')
+                log('网络重连',error_detail(exc)+'；保留待发送画面，等待'+str(backoff)+'秒')
                 stop.wait(backoff);backoff=min(5,backoff*2)
             finally:
                 if ws:ws.close()

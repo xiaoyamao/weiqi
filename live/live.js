@@ -58,7 +58,8 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseViewer
 window.addEventListener('pagehide',()=>{viewerPollActive=false;pauseViewerCount();});
 window.addEventListener('pageshow',e=>{if(e.persisted){viewerPollActive=true;pollViewers();}});
 pollViewers();
-const timeline=new Timeline();
+// Decode serially in arrival order; a bounded overload slot keeps memory finite.
+let decoding=false;const MAX_PENDING_VIDEO=16;
 window.syncMetrics={videoPTS:0,audioPTS:0,videoAge:0,audioAge:0,resets:0,packets:0};
 function now(){return performance.now()+clockOffset;}
 function formatLatency(ms){return ms<1000?Math.min(999,Math.max(0,Math.round(ms)))+'ms':(ms/1000).toFixed(1)+'s';}
@@ -75,33 +76,45 @@ function checkVideoTimeout(){
  }
 }
 function reset(reason='buffering',preserveDisplay=true){
- epoch++;timeline.reset();
- for(const p of pendingVideo)URL.revokeObjectURL(p.url);pendingVideo=[];
+ if(!preserveDisplay){epoch++;pendingVideo=[];}
  if(!preserveDisplay)expireVideo();
  else if(!lastVideo){empty.hidden=false;if(!hasMedia)document.querySelector('#empty h2').textContent='等待发布端';}
  status.textContent=lastDisplayed?'直播中':(reason==='disconnected'?'未开始':'连接中');
  window.syncMetrics.resets++;
  checkVideoTimeout();
 }
-async function syncClock(){let best=Infinity;for(let i=0;i<5;i++){const a=performance.now();const r=await fetch('https://154.40.58.98:8449/clock',{cache:'no-store'});const data=await r.json(),b=performance.now();if(b-a<best){best=b-a;clockOffset=data.ms-(a+b)/2;}}}
+// Optional clock mapping is diagnostic only: connection/rendering never waits for it.
+async function syncClock(){try{const a=performance.now();const r=await fetch('https://154.40.58.98:8449/clock',{cache:'no-store',signal:AbortSignal.timeout(5000)});const data=await r.json(),b=performance.now();if(Number.isFinite(data.ms))clockOffset=data.ms-(a+b)/2;}catch(_){}}
 function displayVideo(){
- let p=null;while(pendingVideo.length&&now()>=pendingVideo[0].stamp+300){if(p)URL.revokeObjectURL(p.url);p=pendingVideo.shift();}
- if(!p)return;const age=now()-p.stamp;
- if(age>950){URL.revokeObjectURL(p.url);return;}
- const previous=url,previousDisplay=lastDisplayed;url=p.url;image.src=url;image.hidden=false;empty.hidden=true;lastVideo=p.received??performance.now();lastDisplayed=performance.now();hasMedia=true;
- if(previous)setTimeout(()=>URL.revokeObjectURL(previous),100);
- status.textContent='直播中';updated.textContent=formatLatency(age);window.syncMetrics.videoPTS=p.stamp;window.syncMetrics.videoAge=age;
+ if(decoding||!pendingVideo.length)return;
+ const p=pendingVideo.shift(),e=epoch,pre=new Image();
+ const next=URL.createObjectURL(new Blob([p.data],{type:'image/jpeg'}));decoding=true;
+ const done=()=>{decoding=false;displayVideo();};
+ pre.onload=()=>{
+  if(e!==epoch||pre.naturalWidth>1280||pre.naturalHeight>1280||!pre.naturalWidth){URL.revokeObjectURL(next);done();return;}
+  const previous=url;url=next;image.src=url;image.hidden=false;empty.hidden=true;
+  lastVideo=p.received;lastDisplayed=performance.now();hasMedia=true;
+  if(previous)URL.revokeObjectURL(previous);
+  const age=Math.max(0,now()-p.stamp);
+  status.textContent='直播中';updated.textContent=formatLatency(age);
+  window.syncMetrics.videoPTS=p.stamp;window.syncMetrics.videoAge=age;window.syncMetrics.packets++;
+  done();
+ };
+ pre.onerror=()=>{URL.revokeObjectURL(next);done();};pre.src=next;
 }
 function packet(data){
- const v=new DataView(data);if(data.byteLength<13)return;const kind=v.getUint8(0),stamp=v.getFloat64(1,false),seq=v.getUint32(9,false);
- if(kind!==1)return; // Forwarded PC/emulator PCM is deliberately never played.
- if(!timeline.accept(kind,stamp,seq,now()))return;
- if(kind===1){
- const received=performance.now();const next=URL.createObjectURL(new Blob([data.slice(13)],{type:'image/jpeg'})),e=epoch,pre=new Image();pre.onload=()=>{if(e!==epoch||now()-stamp>850){URL.revokeObjectURL(next);return;}if(pendingVideo.some(p=>p.stamp>=stamp)){URL.revokeObjectURL(next);return;}pendingVideo.push({url:next,stamp,received});if(pendingVideo.length>6)URL.revokeObjectURL(pendingVideo.shift().url);};pre.onerror=()=>{URL.revokeObjectURL(next);if(url)checkVideoTimeout();};pre.src=next;
- }
+ if(!(data instanceof ArrayBuffer)||data.byteLength<13||data.byteLength>1000013)return;
+ const v=new DataView(data),kind=v.getUint8(0),stamp=v.getFloat64(1,false);
+ if(kind!==1||!Number.isFinite(stamp))return; // PCM remains disabled; timestamps never gate video.
+ const p={data:data.slice(13),stamp,received:performance.now()};
+ // Normal arrivals all render. Only sustained decode overload replaces the final waiting slot.
+ if(pendingVideo.length>=MAX_PENDING_VIDEO)pendingVideo[pendingVideo.length-1]=p;
+ else pendingVideo.push(p);
+ displayVideo();
 }
-async function connect(){try{await syncClock();socket=new WebSocket('wss://154.40.58.98:8449/stream');socket.binaryType='arraybuffer';socket.onopen=()=>{retry=500;reset();};socket.onmessage=e=>typeof e.data==='string'?reset():packet(e.data);socket.onerror=()=>socket.close();socket.onclose=()=>{reset('disconnected');timer=setTimeout(connect,retry);retry=Math.min(5000,retry*2);};}catch(_){timer=setTimeout(connect,2000);}}
-setInterval(()=>{displayVideo();checkVideoTimeout();},20);
+async function connect(){try{socket=new WebSocket('wss://154.40.58.98:8449/stream');socket.binaryType='arraybuffer';socket.onopen=()=>{retry=500;reset();};socket.onmessage=e=>typeof e.data==='string'?reset():packet(e.data);socket.onerror=()=>socket.close();socket.onclose=()=>{reset('disconnected');timer=setTimeout(connect,retry);retry=Math.min(5000,retry*2);};}catch(_){timer=setTimeout(connect,2000);}}
+setInterval(checkVideoTimeout,100);
+syncClock();
 window.addEventListener('pagehide',()=>{clearTimeout(timer);if(socket){socket.onclose=null;socket.close();}reset('pagehide',false);musicRequest++;music.pause();music.currentTime=0;audioButton.disabled=false;musicState();});
 window.addEventListener('pageshow',e=>{if(e.persisted)connect();});
 connect();
