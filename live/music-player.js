@@ -3,7 +3,7 @@
 'use strict';
 const $=s=>document.querySelector(s),status=$('#audio-status'),key='live-music-v1';
 try{
- const response=await fetch('music-catalog.json?v=1');if(!response.ok)throw Error('曲库加载失败');const catalog=await response.json();
+ const response=await fetch('music-catalog.json?v=tfr-20261217',{cache:'no-cache'});if(!response.ok)throw Error('曲库加载失败');const catalog=await response.json();
  const tracks=new Map(catalog.tracks.map(t=>[t.id,t])),stations=catalog.groups.flatMap(g=>g.stations),q=new MusicQueue(stations);
  q.select(catalog.defaultStations);let volume=.8;
  try{const saved=JSON.parse(localStorage.getItem(key));if(saved?.state){q.restore(saved.state);if(Number.isFinite(saved.volume))volume=Math.max(0,Math.min(1,saved.volume));}}catch(_){}
