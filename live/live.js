@@ -82,7 +82,7 @@ function packet(data){
  else pendingVideo.push(p);
  displayVideo();
 }
-async function connect(){try{socket=new WebSocket('wss://154.40.58.98:8449/stream');socket.binaryType='arraybuffer';socket.onopen=()=>{retry=500;reset();};socket.onmessage=e=>typeof e.data==='string'?reset():packet(e.data);socket.onerror=()=>socket.close();socket.onclose=()=>{reset('disconnected');timer=setTimeout(connect,retry);retry=Math.min(5000,retry*2);};}catch(_){timer=setTimeout(connect,2000);}}
+async function connect(){try{socket=new WebSocket('wss://154.40.58.98:8449/stream');socket.binaryType='arraybuffer';socket.onopen=()=>{retry=500;reset();};socket.onmessage=e=>{if(typeof e.data!=='string'){packet(e.data);return;}try{const d=JSON.parse(e.data);if(window.goAnalysis&&window.goAnalysis.accept(d))return;if(d.reset===true||d.online===false)reset();}catch(_){}};socket.onerror=()=>socket.close();socket.onclose=()=>{reset('disconnected');timer=setTimeout(connect,retry);retry=Math.min(5000,retry*2);};}catch(_){timer=setTimeout(connect,2000);}}
 setInterval(checkVideoTimeout,100);
 syncClock();
 window.addEventListener('pagehide',()=>{clearTimeout(timer);if(socket){socket.onclose=null;socket.close();}reset('pagehide',false);});
