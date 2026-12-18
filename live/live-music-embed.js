@@ -1,6 +1,9 @@
 /* Live-only host bridge. Playback stays in the canonical /music/ application. */
 'use strict';
 (() => {
+ // Clear retired invitation fragments; never join or expand from an old link.
+ if (/^#(?:music-room|room)=/.test(location.hash)) history.replaceState(null,'',location.pathname+location.search);
+ try { sessionStorage.removeItem('music-room-session'); } catch (_) {}
  const host=document.querySelector('[data-live-music]');
  if(!host)return;
  const frame=host.querySelector('iframe'),current=host.querySelector('.music-current');
