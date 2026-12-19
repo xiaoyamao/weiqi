@@ -31,7 +31,7 @@ window.createOwnershipOverlay=function({wrapper,media,controls}){
   for(let r=0;r<n;r++)for(let c=0;c<n;c++){
    const i=r*n+c,v=ownership[i];if(stones[i]!==0||Math.abs(v)<=.35)continue;
    const x=(x1+c*dx)*sx,y=(y1+r*dy)*sy;ctx.fillStyle=v>0?'#111':'#fff';ctx.fillRect(x-side/2,y-side/2,side,side);
-   if(v<0){ctx.strokeStyle='#555';ctx.lineWidth=1;ctx.strokeRect(x-side/2,y-side/2,side,side);}
+
   }
  }
  function update(d){snapshot=valid(d)?d:null;draw();}
